@@ -1,1 +1,7 @@
 __pycache__
+*.pyc
+*.part
+*.mp3
+*.wav
+.venv/
+downloads/

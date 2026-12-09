@@ -1,5 +1,2 @@
-numpy
-pydub
 requests
 beautifulsoup4
-noisereduce

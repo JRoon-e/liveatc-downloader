@@ -1,0 +1,5 @@
+-r requirements.txt
+pydub
+numpy
+noisereduce
+audioop-lts; python_version >= "3.13"
