@@ -9,38 +9,31 @@ A Python CLI tool that downloads and processes archived ATC (Air Traffic Control
 ## Setup
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt          # core: requests, beautifulsoup4
+pip install -r requirements-audio.txt    # optional: pydub, noisereduce, numpy (also needs ffmpeg)
+pip install -r requirements-dev.txt      # pytest
 ```
-
-Dependencies: `requests`, `beautifulsoup4`, `pydub`, `noisereduce`, `numpy`.
 
 ## Running the tool
 
 ```bash
-# List stations for an airport
-python main.py stations KPDX
-
-# Download the most recent archive for a station
-python main.py download kpdx_app
-
-# Download a specific date/time archive
-python main.py download kpdx_app -d Oct-01-2021 -t 0000Z
+python main.py stations KSFO
+python main.py download ksfo_twr -o downloads
+python main.py download ksfo_twr -d Dec-08-2026 -t 0000Z -o downloads [--icao ksfo] [--chunk [--denoise]]
+python -m pytest
 ```
 
-Date format: `MMM-DD-YYYY` (e.g. `Oct-01-2021`). Time format: Zulu in 30-minute windows (e.g. `0000Z`, `0030Z`). LiveATC only retains archives for 30 days.
+Date format: `MMM-DD-YYYY`. Time format: Zulu in 30-minute windows (`0000Z`, `0030Z`). LiveATC keeps archives for a limited time (its archive page says 7 days).
 
 ## Architecture
 
-The project has two functional layers and one WIP module:
+- `cli.py`: argparse definitions. `main.py`: entry point, date/time validation and defaults, error handling (`LiveATCError` -> `Error: ...`, exit 1).
+- `liveatc.py`: scraping and download. `parse_stations` / `parse_archive_id` are pure functions over HTML (tested with fixtures). The archive URL is `https://archive.liveatc.net/{dir}/{archive_id}-{date}-{time}.mp3`. `{dir}` comes from the station name (`ksfo_twr` -> `ksfo`), with fallbacks and an `--icao` override. Downloads go to `--output-dir` through a `.part` file.
+- `audio_utils.py`: optional chunking (`--chunk`), imported only when asked.
+- LiveATC sits behind Cloudflare. Cloud IPs get a challenge page; the tool raises `BlockedError` and does not try to bypass it.
 
-**CLI layer** (`cli.py` → `main.py`): `cli.py` defines the argparse subcommands (`stations`, `download`). `main.py` is the entry point that imports from both `cli.py` and `liveatc.py`, handles default date/time calculation (snapping to the last 30-minute Zulu boundary), and dispatches to the appropriate handler.
+## Known limits
 
-**Scraping layer** (`liveatc.py`): Scrapes `liveatc.net` HTML with BeautifulSoup to discover stations by ICAO code and to resolve the archive identifier needed to construct the MP3 download URL. The `get_stations()` function is a generator yielding dicts with `identifier`, `title`, `frequencies`, and `up` keys. The archive URL is constructed as `https://archive.liveatc.net/{icao_lower}/{archive_id}-{date}-{time}.mp3`.
-
-**Audio processing** (`audio_utils.py`): Loads an MP3, splits it on silence into individual transmission chunks, normalizes amplitude to -24 dBFS, applies noise reduction via `noisereduce`, and exports both the original and noise-reduced WAV files to `/tmp/chunks/`. This module is **not yet integrated** into `main.py` — it currently runs as a standalone script with a hardcoded file path at the bottom.
-
-## Known Issues / WIP Areas
-
-- `liveatc.py:download_archive` has a hardcoded `kpdx` segment in the archive URL — it should be derived dynamically from the station identifier or ICAO code.
-- `audio_utils.py` has a hardcoded invocation at the bottom of the file and writes output to a hardcoded `/tmp/chunks/` path; integration into the CLI `download` command is incomplete.
-- No test suite exists.
+- The HTML parsers were written against the original page structure. Test fixtures are synthetic. Check them against a real page from a network that LiveATC serves.
+- The archive folder rule is a best guess for stations whose name does not start with the airport code.
+- No retry or rate limiting. Download one archive at a time.
