@@ -1,0 +1,6 @@
+# James owns the CI workflows, this file, and the review checklist.
+# A pull request that changes these paths is flagged for @JRoon-e.
+
+/.github/workflows/ @JRoon-e
+/.github/CODEOWNERS @JRoon-e
+/REVIEW.md @JRoon-e

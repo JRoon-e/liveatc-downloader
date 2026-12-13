@@ -1,0 +1,168 @@
+# CI security and quality gate.
+# - permissions stay contents: read on the workflow and every job
+# - every action is pinned to a verified 40-character release commit, with a version comment
+# - do not add a pull_request_target trigger
+#
+# Pinned commits (GitHub signature verified):
+# - actions/checkout v7.0.1 -> 3d3c42e5aac5ba805825da76410c181273ba90b1
+# - actions/setup-python v7.1.0 -> 6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+#
+# gitleaks runs as the MIT-licensed CLI, pinned by release version and sha256.
+# The gitleaks GitHub Action is a separate commercial-license action and needs a
+# token beyond contents: read, so this workflow does not use it.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run pytest
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "pytest==9.2.0"
+          if [ -f requirements-dev.txt ]; then
+            python -m pip install -r requirements-dev.txt
+          fi
+          has_tests=0
+          if find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) -not -path './.git/*' | grep -q .; then
+            has_tests=1
+          fi
+          if [ "$has_tests" -eq 1 ] && [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
+          set +e
+          python -m pytest -q
+          status=$?
+          set -e
+          if [ "$status" -eq 5 ]; then
+            echo "No tests collected. Passing until tests are added."
+            exit 0
+          fi
+          exit "$status"
+
+  pyflakes:
+    name: pyflakes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run pyflakes
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "pyflakes==4.1.0"
+          python -m pyflakes .
+
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Audit dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "pip-audit==2.10.1"
+          shopt -s nullglob
+          req_files=(requirements*.txt)
+          found=0
+          for req in "${req_files[@]}"; do
+            echo "Auditing ${req}"
+            pip-audit --strict --progress-spinner off --timeout 60 -r "$req"
+            found=1
+          done
+          if [ -f pyproject.toml ]; then
+            echo "Auditing pyproject.toml"
+            pip-audit --strict --progress-spinner off --timeout 60 .
+            found=1
+          fi
+          if [ "$found" -eq 0 ]; then
+            echo "No requirements.txt or pyproject.toml to audit."
+          fi
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from the v8.30.1 release.
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != "x86_64" ]; then
+            echo "Pinned gitleaks binary is linux_x64; runner arch is $(uname -m)."
+            exit 1
+          fi
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          install_dir="${RUNNER_TEMP:-/tmp}/gitleaks"
+          mkdir -p "$install_dir"
+          curl -fsSL -o "${install_dir}/${archive}" "$url"
+          echo "${GITLEAKS_SHA256}  ${install_dir}/${archive}" | sha256sum -c -
+          tar -xzf "${install_dir}/${archive}" -C "$install_dir" gitleaks
+          echo "$install_dir" >> "$GITHUB_PATH"
+          "$install_dir/gitleaks" version
+
+      - name: Scan for secrets
+        run: gitleaks git --no-banner --no-color --redact --verbose --exit-code 1 .
